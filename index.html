@@ -35,6 +35,10 @@ body{overflow:hidden;background:#1a1a2e;font-family:'Segoe UI',system-ui,sans-se
 #compass{position:absolute;top:60px;left:50%;transform:translateX(-50%);color:rgba(255,255,255,0.4);font-size:11px;letter-spacing:2px;z-index:15;pointer-events:none;font-family:monospace}
 
 #info{position:absolute;bottom:95px;left:50%;transform:translateX(-50%);color:rgba(255,255,255,0.3);font-size:11px;text-align:center;pointer-events:none;z-index:10}
+
+#minimap{position:absolute;top:60px;right:12px;width:180px;height:180px;border-radius:12px;border:2px solid rgba(255,255,255,0.15);background:rgba(0,0,0,0.45);z-index:15;overflow:hidden;backdrop-filter:blur(4px);pointer-events:none}
+#minimap canvas{width:100%;height:100%;display:block}
+#minimap .label{position:absolute;top:4px;left:8px;color:rgba(255,255,255,0.3);font-size:9px;letter-spacing:1px}
 </style>
 </head>
 <body>
@@ -50,6 +54,7 @@ body{overflow:hidden;background:#1a1a2e;font-family:'Segoe UI',system-ui,sans-se
 </div>
 
 <div id="compass">N &nbsp; ↑ &nbsp; S</div>
+<div id="minimap"><div class="label">MAP</div><canvas id="minimap-canvas" width="360" height="360"></canvas></div>
 <div id="info">WASD移动 · 空格跳跃 · 右键转视角 · 点击走路</div>
 
 <div id="hud">
@@ -149,6 +154,28 @@ let velocityY = 0;
 let isGrounded = true;
 let isRunning = false;
 let walkTarget = null;
+const npcs = [];
+const roadNodes = [];
+
+// NPC pedestrian template
+function createNPC(color) {
+  const g = new THREE.Group();
+  const body = new THREE.Mesh(new THREE.BoxGeometry(2.5,5,1.8), new THREE.MeshStandardMaterial({color,roughness:0.7}));
+  body.position.y=2.5; body.castShadow=true; g.add(body);
+  const head = new THREE.Mesh(new THREE.SphereGeometry(1.5,6,6), new THREE.MeshStandardMaterial({color:0xffccaa,roughness:0.5}));
+  head.position.y=6; head.castShadow=true; g.add(head);
+  const hat = new THREE.Mesh(new THREE.ConeGeometry(2,2,5), new THREE.MeshStandardMaterial({color:0x44aaff,roughness:0.8}));
+  hat.position.y=7.5; g.add(hat);
+  g.userData = {speed:8+Math.random()*12, dir:Math.random()*Math.PI*2, timer:Math.random()*5, target:null};
+  return g;
+}
+
+// Minimap setup
+const mmCanvas = document.getElementById('minimap-canvas');
+const mmCtx = mmCanvas.getContext('2d');
+const mmW = 360, mmH = 360;
+const mmScale = 0.08; // pixels per meter
+const mmBuildings = []; // will store building footprint polygons
 
 player.position.copy(playerPos);
 scene.add(player);
@@ -304,6 +331,41 @@ async function build() {
     }
   }
   
+  // --- Build minimap data ---
+  for (const feat of gj.features) {
+    const p = feat.properties, g = feat.geometry;
+    if (p?.height && g?.type==='Polygon') {
+      const coords = g.coordinates[0];
+      if (coords.length > 2) mmBuildings.push(coords.map(c=>({x:c[0],z:c[1]})));
+    }
+  }
+  
+  // --- Spawn NPCs ---
+  // Collect road segments as spawn points
+  for (const feat of gj.features) {
+    const p = feat.properties, g = feat.geometry;
+    if (p?.width && g?.type==='LineString') {
+      const coords = g.coordinates;
+      for (let i=0;i<coords.length-1;i+=2) {
+        const mx = (coords[i][0]+coords[i+1][0])/2;
+        const mz = (coords[i][1]+coords[i+1][1])/2;
+        roadNodes.push({x:mx,z:mz});
+      }
+    }
+  }
+  
+  // Place NPCs at random road points
+  const npcColors = [0x44bb66, 0xdd6644, 0xaa44cc, 0x44aadd, 0xdd9944, 0xff6688];
+  for (let i=0; i<20; i++) {
+    if (roadNodes.length === 0) break;
+    const pt = roadNodes[Math.floor(Math.random()*roadNodes.length)];
+    const npc = createNPC(npcColors[i % npcColors.length]);
+    npc.position.set(pt.x + (Math.random()-0.5)*10, 0, pt.z + (Math.random()-0.5)*10);
+    npc.rotation.y = Math.random()*Math.PI*2;
+    scene.add(npc);
+    npcs.push(npc);
+  }
+  
   document.getElementById('loading').classList.add('hidden');
   
   // POI hover
@@ -318,14 +380,14 @@ async function build() {
     pHover.y=-(e.clientY/innerHeight)*2+1;
     rHover.setFromCamera(pHover,camera);
     const hits = rHover.intersectObjects(allMeshes);
-    let found = null;
+    let found = null, hitPt = null;
     for(const hit of hits){
       let o=hit.object;
-      while(o){if(o.userData&&o.userData.name){found=o.userData;break}o=o.parent}
+      while(o){if(o.userData&&o.userData.name){found=o.userData;hitPt=hit.point;break}o=o.parent}
       if(found)break;
     }
     if(found&&found.name){
-      const dist = Math.round(playerPos.distanceTo(new THREE.Vector3(hit?.point?.x||0,0,hit?.point?.z||0)));
+      const dist = Math.round(playerPos.distanceTo(new THREE.Vector3(hitPt?.x||0,0,hitPt?.z||0)));
       labelName.textContent=found.name;
       labelDist.textContent=dist+'m';
       label.style.display='block';
@@ -399,6 +461,74 @@ async function build() {
     } else if (walkTarget) {
       player.rotation.y = playerYaw;
     }
+    
+    // Update NPCs
+    for (const npc of npcs) {
+      const d = npc.userData;
+      d.timer -= dt;
+      if (d.timer <= 0) {
+        d.dir += (Math.random()-0.5)*1.5;
+        d.timer = 2 + Math.random()*4;
+      }
+      // Move towards direction
+      const spd = d.speed * dt;
+      const dx = Math.sin(d.dir) * spd;
+      const dz = Math.cos(d.dir) * spd;
+      npc.position.x += dx;
+      npc.position.z += dz;
+      npc.rotation.y = d.dir;
+      // Wander within bounds
+      if (Math.abs(npc.position.x) > 800 || Math.abs(npc.position.z) > 800) {
+        d.dir += Math.PI;
+      }
+    }
+    
+    // Render minimap
+    mmCtx.fillStyle = 'rgba(0,0,0,0)';
+    mmCtx.clearRect(0, 0, mmW, mmH);
+    // Background
+    mmCtx.fillStyle = 'rgba(40,55,40,0.3)';
+    mmCtx.fillRect(0, 0, mmW, mmH);
+    // Buildings
+    const cx = playerPos.x, cz = playerPos.z;
+    mmCtx.fillStyle = 'rgba(180,170,150,0.5)';
+    for (const bld of mmBuildings) {
+      mmCtx.beginPath();
+      for (let i=0; i<bld.length; i++) {
+        const sx = (bld[i].x - cx) * mmScale + mmW/2;
+        const sy = (bld[i].z - cz) * mmScale + mmH/2;
+        if (i===0) mmCtx.moveTo(sx, sy);
+        else mmCtx.lineTo(sx, sy);
+      }
+      mmCtx.closePath();
+      mmCtx.fill();
+    }
+    // NPC dots
+    mmCtx.fillStyle = 'rgba(255,200,100,0.6)';
+    for (const npc of npcs) {
+      const nx = (npc.position.x - cx) * mmScale + mmW/2;
+      const nz = (npc.position.z - cz) * mmScale + mmH/2;
+      if (nx>0 && nx<mmW && nz>0 && nz<mmH) {
+        mmCtx.beginPath();
+        mmCtx.arc(nx, nz, 2.5, 0, Math.PI*2);
+        mmCtx.fill();
+      }
+    }
+    // Player dot (with glow)
+    const px = mmW/2, pz = mmH/2;
+    mmCtx.fillStyle = 'rgba(255,255,255,0.2)';
+    mmCtx.beginPath(); mmCtx.arc(px, pz, 8, 0, Math.PI*2); mmCtx.fill();
+    mmCtx.fillStyle = '#6af';
+    mmCtx.beginPath(); mmCtx.arc(px, pz, 4, 0, Math.PI*2); mmCtx.fill();
+    mmCtx.fillStyle = '#fff';
+    mmCtx.beginPath(); mmCtx.arc(px, pz, 2, 0, Math.PI*2); mmCtx.fill();
+    // Direction indicator
+    mmCtx.strokeStyle = 'rgba(255,255,255,0.5)';
+    mmCtx.lineWidth = 2;
+    mmCtx.beginPath();
+    mmCtx.moveTo(px, pz);
+    mmCtx.lineTo(px + Math.sin(playerYaw)*20, pz + Math.cos(playerYaw)*20);
+    mmCtx.stroke();
     
     player.position.copy(playerPos);
     updateCamera(dt);
