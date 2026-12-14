@@ -95,8 +95,7 @@ async function loadMap() {
   try {
     resp = await fetch('data/beiyuan.geojson');
   } catch(e) {
-    console.error('fetch failed:', e);
-    document.getElementById('loading').textContent = 'Failed to load map data';
+    document.getElementById('loading').textContent = 'Failed: ' + e.message;
     return;
   }
   let geojson;
