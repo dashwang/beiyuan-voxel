@@ -91,21 +91,20 @@ const buildingMatCache = {};
 const allMeshes = [];
 
 async function loadMap() {
-  console.log('loadMap started');
   let resp;
   try {
     resp = await fetch('data/beiyuan.geojson');
-    console.log('fetch status:', resp.status);
   } catch(e) {
     console.error('fetch failed:', e);
+    document.getElementById('loading').textContent = 'Failed to load map data';
     return;
   }
   let geojson;
   try {
     geojson = await resp.json();
-    console.log('geojson features:', geojson.features?.length);
   } catch(e) {
     console.error('json parse failed:', e);
+    document.getElementById('loading').textContent = 'Failed to parse map data';
     return;
   }
 
