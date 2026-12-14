@@ -44,7 +44,7 @@ const renderer = new THREE.WebGLRenderer({ antialias: true });
 renderer.setSize(innerWidth, innerHeight);
 renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
 renderer.shadowMap.enabled = true;
-renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+try { renderer.shadowMap.type = THREE.PCFShadowMap; } catch(e) { console.warn('shadow map type:', e); }
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
 renderer.toneMappingExposure = 1.2;
 document.body.appendChild(renderer.domElement);
@@ -91,8 +91,23 @@ const buildingMatCache = {};
 const allMeshes = [];
 
 async function loadMap() {
-  const resp = await fetch('data/beiyuan.geojson');
-  const geojson = await resp.json();
+  console.log('loadMap started');
+  let resp;
+  try {
+    resp = await fetch('data/beiyuan.geojson');
+    console.log('fetch status:', resp.status);
+  } catch(e) {
+    console.error('fetch failed:', e);
+    return;
+  }
+  let geojson;
+  try {
+    geojson = await resp.json();
+    console.log('geojson features:', geojson.features?.length);
+  } catch(e) {
+    console.error('json parse failed:', e);
+    return;
+  }
 
   for (const feat of geojson.features) {
     const props = feat.properties;
