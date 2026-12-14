@@ -1,0 +1,221 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>北京北苑 · 3D 地图</title>
+<style>
+*{margin:0;padding:0;box-sizing:border-box}
+body{overflow:hidden;background:#1a1a2e;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif}
+#info{position:absolute;bottom:20px;left:50%;transform:translateX(-50%);color:rgba(255,255,255,0.6);font-size:13px;text-align:center;pointer-events:none;text-shadow:0 1px 3px rgba(0,0,0,0.5);z-index:10}
+#loading{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;background:#1a1a2e;color:rgba(255,255,255,0.7);font-size:18px;z-index:100;transition:opacity 0.5s}
+#loading.hidden{opacity:0;pointer-events:none}
+#poi-label{position:absolute;display:none;background:rgba(30,30,50,0.85);color:#fff;padding:6px 12px;border-radius:6px;font-size:13px;pointer-events:none;z-index:20;backdrop-filter:blur(4px);border:1px solid rgba(255,255,255,0.1);transform:translate(-50%,-100%);white-space:nowrap}
+#poi-label .name{font-weight:600}
+#poi-label .sub{font-size:11px;color:rgba(255,255,255,0.5)}
+</style>
+</head>
+<body>
+<div id="loading">加载北苑 3D 地图...</div>
+<div id="poi-label"><div class="name"></div><div class="sub"></div></div>
+<div id="info">拖拽旋转 · 滚轮缩放 · 右键平移</div>
+
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://cdn.jsdelivr.net/npm/three@0.186.1/build/three.module.js",
+    "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.186.1/examples/jsm/"
+  }
+}
+</script>
+
+<script type="module">
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x87ceeb);
+scene.fog = new THREE.Fog(0x87ceeb, 2000, 5000);
+
+const camera = new THREE.PerspectiveCamera(45, innerWidth / innerHeight, 0.1, 10000);
+camera.position.set(800, 600, 800);
+
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setSize(innerWidth, innerHeight);
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.2;
+document.body.appendChild(renderer.domElement);
+
+const controls = new OrbitControls(camera, renderer.domElement);
+controls.target.set(0, 0, 0);
+controls.maxPolarAngle = Math.PI / 2.1;
+controls.minDistance = 20;
+controls.maxDistance = 3000;
+controls.update();
+
+const ambient = new THREE.AmbientLight(0x8899bb, 0.4);
+scene.add(ambient);
+
+const sun = new THREE.DirectionalLight(0xffeedd, 1.8);
+sun.position.set(500, 800, 300);
+sun.castShadow = true;
+sun.shadow.mapSize.width = 2048;
+sun.shadow.mapSize.height = 2048;
+sun.shadow.camera.near = 1;
+sun.shadow.camera.far = 2500;
+sun.shadow.camera.left = -1500;
+sun.shadow.camera.right = 1500;
+sun.shadow.camera.top = 1500;
+sun.shadow.camera.bottom = -1500;
+scene.add(sun);
+
+const hemi = new THREE.HemisphereLight(0x87ceeb, 0x3a6b35, 0.3);
+scene.add(hemi);
+
+const groundGeo = new THREE.PlaneGeometry(6000, 6000);
+const groundMat = new THREE.MeshStandardMaterial({ color: 0x7a9a6a, roughness: 0.9, metalness: 0 });
+const ground = new THREE.Mesh(groundGeo, groundMat);
+ground.rotation.x = -Math.PI / 2;
+ground.position.y = -0.5;
+ground.receiveShadow = true;
+scene.add(ground);
+
+const poiEl = document.getElementById('poi-label');
+const poiName = poiEl.querySelector('.name');
+const poiSub = poiEl.querySelector('.sub');
+
+const buildingMatCache = {};
+const allMeshes = [];
+
+async function loadMap() {
+  const resp = await fetch('data/beiyuan.geojson');
+  const geojson = await resp.json();
+
+  for (const feat of geojson.features) {
+    const props = feat.properties;
+    const geom = feat.geometry;
+    if (!geom) continue;
+
+    if (props.height) {
+      const h = props.height;
+      if (geom.type !== 'Polygon') continue;
+      const coords = geom.coordinates[0];
+      const shape = new THREE.Shape();
+      shape.moveTo(coords[0][0], coords[0][1]);
+      for (let i = 1; i < coords.length; i++) shape.lineTo(coords[i][0], coords[i][1]);
+
+      const extSettings = { depth: h, bevelEnabled: true, bevelThickness: 0.3, bevelSize: 0.1, bevelSegments: 1 };
+      const geo = new THREE.ExtrudeGeometry(shape, extSettings);
+
+      const key = props.wallColor || '#c8beaf';
+      if (!buildingMatCache[key]) {
+        buildingMatCache[key] = new THREE.MeshStandardMaterial({ color: new THREE.Color(key), roughness: 0.7, metalness: 0.1 });
+      }
+
+      const mesh = new THREE.Mesh(geo, buildingMatCache[key]);
+      mesh.rotation.x = -Math.PI / 2;
+      mesh.castShadow = true;
+      mesh.receiveShadow = true;
+      mesh.userData = { name: props.name || '', height: h, type: props.type || 'building' };
+      scene.add(mesh);
+      allMeshes.push(mesh);
+
+      const roofShape = new THREE.Shape();
+      roofShape.moveTo(coords[0][0], coords[0][1]);
+      for (let i = 1; i < coords.length; i++) roofShape.lineTo(coords[i][0], coords[i][1]);
+      const roofMesh = new THREE.Mesh(
+        new THREE.ShapeGeometry(roofShape),
+        new THREE.MeshStandardMaterial({ color: new THREE.Color(props.roofColor || '#9e968a'), roughness: 0.8, metalness: 0 })
+      );
+      roofMesh.rotation.x = -Math.PI / 2;
+      roofMesh.position.y = h;
+      roofMesh.receiveShadow = true;
+      scene.add(roofMesh);
+      allMeshes.push(roofMesh);
+
+    } else if (props.width) {
+      const color = new THREE.Color(props.color || '#e8dcc0');
+      const w = props.width;
+      const coords = geom.coordinates;
+      for (let i = 0; i < coords.length - 1; i++) {
+        const p1 = coords[i], p2 = coords[i + 1];
+        const dx = p2[0] - p1[0], dy = p2[1] - p1[1];
+        const len = Math.sqrt(dx * dx + dy * dy);
+        if (len < 0.5) continue;
+        const roadGeo = new THREE.PlaneGeometry(len + 0.5, w + 0.5);
+        const roadMesh = new THREE.Mesh(roadGeo, new THREE.MeshStandardMaterial({ color, roughness: 0.9, metalness: 0 }));
+        roadMesh.rotation.x = -Math.PI / 2;
+        roadMesh.rotation.z = -Math.atan2(dy, dx);
+        roadMesh.position.set((p1[0] + p2[0]) / 2, 0.1, (p1[1] + p2[1]) / 2);
+        roadMesh.receiveShadow = true;
+        scene.add(roadMesh);
+        allMeshes.push(roadMesh);
+      }
+    } else if (props.type === 'green' && geom.type === 'Polygon') {
+      const coords = geom.coordinates[0];
+      const shape = new THREE.Shape();
+      shape.moveTo(coords[0][0], coords[0][1]);
+      for (let i = 1; i < coords.length; i++) shape.lineTo(coords[i][0], coords[i][1]);
+      const mesh = new THREE.Mesh(
+        new THREE.ShapeGeometry(shape),
+        new THREE.MeshStandardMaterial({ color: 0x6a9a5a, roughness: 1, metalness: 0, side: THREE.DoubleSide })
+      );
+      mesh.rotation.x = -Math.PI / 2;
+      mesh.position.y = 0.05;
+      mesh.receiveShadow = true;
+      scene.add(mesh);
+      allMeshes.push(mesh);
+    }
+  }
+
+  document.getElementById('loading').classList.add('hidden');
+
+  const raycaster = new THREE.Raycaster();
+  const pointer = new THREE.Vector2();
+
+  renderer.domElement.addEventListener('pointermove', (e) => {
+    pointer.x = (e.clientX / innerWidth) * 2 - 1;
+    pointer.y = -(e.clientY / innerHeight) * 2 + 1;
+    raycaster.setFromCamera(pointer, camera);
+    const hits = raycaster.intersectObjects(allMeshes);
+    let found = null;
+    for (const hit of hits) {
+      let obj = hit.object;
+      while (obj) {
+        if (obj.userData && obj.userData.name) { found = obj.userData; break; }
+        obj = obj.parent;
+      }
+      if (found) break;
+    }
+    if (found && found.name) {
+      poiName.textContent = found.name;
+      poiSub.textContent = `${found.type || ''}${found.height ? ' \u00b7 ' + found.height + 'm' : ''}`;
+      poiEl.style.display = 'block';
+      poiEl.style.left = e.clientX + 'px';
+      poiEl.style.top = (e.clientY - 10) + 'px';
+    } else {
+      poiEl.style.display = 'none';
+    }
+  });
+
+  function animate() {
+    requestAnimationFrame(animate);
+    controls.update();
+    renderer.render(scene, camera);
+  }
+  animate();
+}
+
+loadMap();
+
+window.addEventListener('resize', () => {
+  camera.aspect = innerWidth / innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth, innerHeight);
+});
+</script>
+</body>
+</html>
